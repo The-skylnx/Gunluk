@@ -1,13 +1,21 @@
-const CACHE_NAME = 'gunluk-cache-v22';
+const CACHE_NAME = 'gunluk-cache-v24';
 const PRECACHE_URLS = [
   './',
   './index.html',
-  './manifest.json?v=19',
+  './manifest.json',
   './universiteler.js',
-  './icons/icon-192.png?v=19',
-  './icons/icon-512.png?v=19',
-  './icons/icon-512-maskable.png?v=19',
-  './icons/apple-touch-icon.png?v=19',
+  './icons/logo-defter-192.png',
+  './icons/logo-defter-512.png',
+  './icons/logo-defter-maskable-512.png',
+  './icons/logo-defter-apple-180.png',
+  './icons/logo-maskot-192.png',
+  './icons/logo-maskot-512.png',
+  './icons/logo-maskot-maskable-512.png',
+  './icons/logo-maskot-apple-180.png',
+  './icons/logo-sade-192.png',
+  './icons/logo-sade-512.png',
+  './icons/logo-sade-maskable-512.png',
+  './icons/logo-sade-apple-180.png',
   './fonts/bricolage-grotesque-600-latin-ext.woff2',
   './fonts/bricolage-grotesque-600-latin.woff2',
   './fonts/bricolage-grotesque-700-latin-ext.woff2',
@@ -74,8 +82,8 @@ self.addEventListener('push', event => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: './icons/icon-192.png',
-      badge: './icons/icon-192.png',
+      icon: './icons/logo-maskot-192.png',
+      badge: './icons/logo-maskot-192.png',
       vibrate: [200, 100, 200],
       renotify: true,
       tag: payload.tag || 'gunluk-push',

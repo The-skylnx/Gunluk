@@ -633,3 +633,65 @@ class Sound(BrowserTest):
             'name':'ikinci.wav', 'mimeType':'audio/wav', 'buffer':b'xyz'})
         self.page.wait_for_selector('#storage-notice')
         self.assertEqual(self.js('state.customAlarmName'), 'zil.wav')
+
+
+class PhoneViewport(BrowserTest):
+    def test_tall_phone_uses_readable_width_without_changing_tablet_or_pinch_zoom(self):
+        self.page.add_init_script("""{
+            Object.defineProperty(navigator,'standalone',{value:true});
+            window.viewportRemoved = false;
+            new MutationObserver(changes => {
+                for (const change of changes) for (const node of change.removedNodes)
+                    if (node.matches?.('meta[name=viewport]')) window.viewportRemoved = true;
+            }).observe(document, {subtree:true,childList:true});
+        }""")
+        self.page.set_viewport_size({'width':900, 'height':1820})
+        self.start({MAIN:json.dumps(dict(LEGACY,theme='dark'))})
+        self.assertFalse(self.js('viewportRemoved'))
+        meta = self.page.locator('meta[name=viewport]')
+        self.assertEqual(meta.count(), 1)
+        self.assertNotRegex(meta.get_attribute('content'), 'maximum-scale|user-scalable')
+        for width, height in [(900,1820), (980,1900), (576,1164), (360,728), (768,1024), (900,1200), (1024,768)]:
+            self.page.set_viewport_size({'width':width,'height':height})
+            phone = height >= width * 1.72
+            with self.subTest(width=width,height=height):
+                self.page.wait_for_function('w => innerWidth===w',arg=width)
+                self.js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                self.assertEqual(self.js('document.documentElement.hasAttribute("data-phone-layout")'), phone)
+                self.assertEqual(self.js('document.documentElement.scrollWidth'), width)
+                self.assertAlmostEqual(self.js('document.body.clientWidth'), min(410,width) if phone else width, delta=1)
+                if width >= 1024:
+                    continue
+                for tab in ['bugun', 'program', 'konular', 'analiz', 'menu']:
+                    nav = self.page.locator(f'[data-mbn={tab}]')
+                    nav.click()
+                    self.page.wait_for_selector(f'[data-mbn={tab}][aria-current=page]')
+                    self.assertTrue(self.js("""() => {
+                        const r = document.querySelector('#mobile-bottom-nav').getBoundingClientRect();
+                        return Math.abs(r.bottom-innerHeight)<2 && Math.abs(r.width-innerWidth)<2 &&
+                            document.querySelector('.app-shell').scrollWidth <= document.body.clientWidth + 1;
+                    }"""))
+                self.page.locator('[data-mbn=bugun]').click()
+                if phone:
+                    self.assertGreater(self.page.locator('#toggle-add-habit').bounding_box()['height']/width, .10)
+                    self.assertFalse(self.page.locator('#top-streak-badge').is_visible())
+                    self.assertTrue(self.js("""() => {
+                        const e = document.querySelector('#topbar-streak-badge');
+                        return e.getBoundingClientRect().width>0;
+                    }"""))
+        self.assertEqual(self.js('state.logs[0].text'), 'İlk not')
+
+    def test_keyboard_resize_keeps_scale_and_dialog_in_view(self):
+        self.page.set_viewport_size({'width':900, 'height':1820})
+        self.start()
+        self.page.locator('[data-mbn=menu]').click()
+        self.page.locator('#open-auth-modal-btn').click()
+        self.page.set_viewport_size({'width':900,'height':800})
+        self.page.wait_for_function('innerHeight===800')
+        self.assertLessEqual(self.js('document.body.clientWidth'),411)
+        self.assertTrue(self.page.locator('#auth-modal > .stat-card').evaluate("""card =>
+            card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().top >= 0 &&
+            card.getBoundingClientRect().bottom <= innerHeight"""))
+        self.page.keyboard.press('Escape')
+        self.page.set_viewport_size({'width':820,'height':400})
+        self.page.wait_for_function('document.body.clientWidth===820')

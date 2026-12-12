@@ -466,3 +466,43 @@ class Layout(BrowserTest):
                 self.assertFalse(self.page.locator('#'+dialog).is_visible())
         self.js("showToast('Test')")
         self.assertTrue(self.js("document.querySelector('#toast').getBoundingClientRect().bottom < document.querySelector('#mobile-bottom-nav').getBoundingClientRect().top"))
+
+
+class Habits(BrowserTest):
+    def test_weekends_and_three_per_week(self):
+        self.page.clock.install(time='2026-09-04T09:00:00Z')
+        self.start()
+        self.js("""() => {
+            state.habits = ['weekdays','weekends','weekly3'].map(freq => ({
+              id:freq, title:freq, freq, type:'check',current:0,target:1,reminder:'12:00'
+            }));
+            state.habits[2].completionWeek = isoWeekKey();
+            state.habits[2].weekCount = 2;
+            markHabitCompleted(state.habits[0]);
+            markHabitCompleted(state.habits[2]);
+            state.lastActiveDate = istanbulDateKey();
+            saveState(); renderNow();
+          }""")
+        self.page.clock.fast_forward(86400000)
+        self.js("() => {refreshDay(); checkDueReminders(); renderNow()}")
+        self.assertEqual(self.page.locator('#active-habits-list .habit-title').all_text_contents(), ['weekends'])
+        self.assertEqual(self.page.locator('#other-habits-list .habit-title').count(), 2)
+        self.assertEqual(self.js('state.habits.map(h=>!!h.remindedDate)'), [False, True, False])
+        self.page.clock.fast_forward(2 * 86400000)
+        self.js("() => {refreshDay(); renderNow()}")
+        self.assertEqual(self.page.locator('#active-habits-list .habit-title').all_text_contents(), ['weekdays', 'weekly3'])
+        self.assertEqual(self.js('state.habits[0].streak'), 1)
+
+    def test_icon_mood_and_note_survive_reload(self):
+        self.start()
+        self.page.locator('#log-form summary').click()
+        self.page.locator('[data-mood="Orta"]').click()
+        self.page.locator('#toggle-add-habit').click()
+        self.page.locator('#habit-title').fill('Bir bölüm oku')
+        self.page.locator('[data-icon="📚"]').click()
+        self.page.locator('#add-habit-form button[type=submit]').click()
+        self.page.locator('#log-text').fill('Bir bölüm okudum.')
+        self.page.locator('#save-log-btn').click()
+        self.page.wait_for_selector('.log-card')
+        self.page.reload()
+        self.assertEqual(self.js("[state.habits[0].icon,state.logs[0].mood]"), ['📚','Orta'])

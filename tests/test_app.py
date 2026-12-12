@@ -695,3 +695,28 @@ class PhoneViewport(BrowserTest):
         self.page.keyboard.press('Escape')
         self.page.set_viewport_size({'width':820,'height':400})
         self.page.wait_for_function('document.body.clientWidth===820')
+
+
+class Readability(BrowserTest):
+    def test_device_text_size_and_accessible_button_states(self):
+        self.start({MAIN:json.dumps(dict(LEGACY, theme='dark'))})
+        self.page.locator('[data-mbn=menu]').click()
+        self.page.locator('#large-text-toggle').click()
+        self.assertEqual(self.page.locator('#large-text-toggle').get_attribute('aria-pressed'), 'true')
+        self.page.reload()
+        self.page.locator('[data-mbn=bugun]').click()
+        self.assertEqual(self.page.locator('#log-text').evaluate('e => getComputedStyle(e).fontSize'), '18px')
+        self.assertEqual(self.page.locator('.log-card > div').first.evaluate('e => getComputedStyle(e).fontSize'), '18px')
+        self.assertEqual(self.js('JSON.parse(localStorage.getItem(STORAGE_KEY)).logs[0].text'), 'İlk not')
+        self.page.locator('#log-form summary').click()
+        self.page.locator('[data-mood="Orta"]').click()
+        self.assertEqual(self.page.locator('#log-form [aria-pressed=true]').get_attribute('data-mood'),'Orta')
+        self.page.locator('[data-mbn=program]').click()
+        day = self.page.get_by_role('button', name='Pazartesi', exact=True)
+        day.press('Enter')
+        self.assertEqual(day.get_attribute('aria-pressed'),'true')
+        self.assertTrue(day.evaluate('e=>e===document.activeElement'))
+        self.assertEqual(day.evaluate('e=>getComputedStyle(e).color'), 'rgb(15, 23, 42)')
+        self.page.locator('[data-mbn=menu]').click()
+        self.page.locator('#large-text-toggle').click()
+        self.assertEqual(self.js('localStorage.getItem("gunluk_large_text")'),'0')

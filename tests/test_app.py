@@ -397,3 +397,72 @@ class Offline(BrowserTest):
         self.assertIn('unrelated', self.js('caches.keys()'))
         self.assertTrue(self.js("caches.match('./index.html').then(Boolean)"))
         self.assertTrue(self.js("caches.match('./universiteler.js').then(Boolean)"))
+
+
+class Layout(BrowserTest):
+    def test_tabs_forms_and_long_text(self):
+        self.start()
+        self.js("""() => {
+            const long = 'UzunBaşlık'.repeat(15);
+            state.habits = [{id:'a',unit:'kilometre',title:long,type:'count',target:30,current:0}];
+            state.logs = [{text:long,area:long,tags:[long],dateKey:istanbulDateKey(),xp:15}];
+            state.profileName = long;
+            state.yksProgram = [{subject:'Ders',day:selectedYksDay,topic:long}];
+            state.tytExams = [{total:38,publisher:long,tr:19,mat:19,sos:0,fen:0}];
+            renderNow();
+            for (const id of ['add-habit-form','yks-add-form','tyt-form','alarm-panel','reflection-form',
+                    'add-uni-form','uni-filters-panel']) document.getElementById(id).classList.remove('hidden');
+            document.querySelectorAll('details').forEach(e => e.open=true);
+            document.getElementById('toolbar-search-wrap').classList.add('mobile-open');
+        }""")
+        for width in [320, 375, 412, 600, 768, 1023, 1024, 1440]:
+            self.page.set_viewport_size({'width':width,'height':725})
+            self.page.wait_for_function("w => innerWidth===w", arg=width)
+            for tab in ['bugun','program','konular','analiz','menu']:
+                with self.subTest(width=width, tab=tab):
+                    selector = f'[data-mbn="{tab}"]' if width < 1024 else f'[data-dtab="{tab}"]'
+                    self.page.locator(selector).click()
+                    self.page.wait_for_selector(selector+'[aria-current="page"]')
+                    self.js("document.fonts.ready")
+                    self.assertEqual(self.js("""() => [...document.querySelectorAll('.app-shell, .app-shell *:not(svg *)')]
+                        .filter(e=>e.clientWidth && !e.matches('input,select,textarea') &&
+                          getComputedStyle(e).textOverflow !== 'ellipsis' && e.scrollWidth>e.clientWidth+2)
+                        .map(e=>e.id||e.className||e.tagName).slice(0,8)"""), [])
+                    self.assertEqual(self.page.locator('#gamify-strip').is_visible(), tab == 'bugun')
+                    self.assertEqual(self.page.locator('#add-habit-form').is_visible(), tab == 'bugun')
+                    if tab == 'menu':
+                        self.assertTrue(self.page.locator('#export-backup-btn').is_visible())
+                        self.assertTrue(self.page.locator('#import-backup-btn').is_visible())
+                    if tab == 'program':
+                        self.assertTrue(self.page.locator('#focus-timer-card').is_visible())
+        self.assertEqual(self.page.locator('#journal-section').count(), 1)
+
+    def test_dialog_scroll_and_focus(self):
+        self.start()
+        self.js("""() => {
+          state.habits=[{id:'a',type:'count',title:'Uzun'.repeat(33),current:0,target:4,unit:'kilometre'}];
+          renderNow();
+        }""")
+        for width, height in [(320, 568), (667, 320)]:
+            self.page.set_viewport_size({'width':width, 'height':height})
+            self.page.locator('[data-more]').click()
+            self.page.wait_for_selector('#hm-title')
+            self.assertTrue(self.js("""() => {
+              const card = document.querySelector('#habit-detail-modal > .stat-card');
+              const rect = card.getBoundingClientRect();
+              return rect.top >= 0 && rect.bottom <= innerHeight && card.scrollWidth <= card.clientWidth;
+            }"""))
+            self.page.keyboard.press('Escape')
+            self.assertTrue(self.js("document.activeElement.matches('[data-more]')"))
+            for dialog in ['auth-modal', 'uni-modal', 'tyt-chart-modal', 'duo-streak-modal']:
+                self.js("""id => {
+                    document.querySelector('#add-uni-form').classList.remove('hidden');
+                    openModalEl(document.getElementById(id));
+                }""", dialog)
+                self.assertTrue(self.page.locator('#'+dialog+' > .stat-card').evaluate("""e =>
+                    e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().top>=0 &&
+                    e.getBoundingClientRect().bottom <= innerHeight"""))
+                self.page.keyboard.press('Escape')
+                self.assertFalse(self.page.locator('#'+dialog).is_visible())
+        self.js("showToast('Test')")
+        self.assertTrue(self.js("document.querySelector('#toast').getBoundingClientRect().bottom < document.querySelector('#mobile-bottom-nav').getBoundingClientRect().top"))

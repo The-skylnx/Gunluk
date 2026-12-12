@@ -349,3 +349,51 @@ class Performance(BrowserTest):
         self.assertTrue(self.js("startCard.isConnected"))
         self.js("document.querySelector('.log-card [data-del]').click()")
         self.assertEqual(self.js("[state.logs.length,state.logs[777].text]"), [999, 'Not 778'])
+
+
+class Offline(BrowserTest):
+    def setUp(self):
+        super().setUp()
+        self.context.close()
+        self.context = self.browser.new_context(service_workers='allow')
+        self.context.route("https://**", lambda route: route.abort())
+        self.page = self.context.new_page()
+        self.page.on('pageerror', lambda exc: self.errors.append(str(exc)))
+        self.page.set_default_timeout(10000)
+        self.js = self.page.evaluate
+
+    def test_install_does_not_reload_or_cache_outside_app(self):
+        self.page.add_init_script("""{
+          sessionStorage.loads = Number(sessionStorage.loads || 0) + 1;
+        }""")
+        self.start()
+        self.js('navigator.serviceWorker.ready.then(() => true)')
+        self.page.wait_for_function("!!navigator.serviceWorker.controller")
+        self.assertEqual(self.js('sessionStorage.loads'), '1')
+        self.js("""async () => {
+          await caches.open('unrelated');
+          await fetch('./cloudflare-worker.js');
+          state.logs.push({text:'Çevrimdışı'}); saveState();
+        }""")
+        self.assertFalse(self.js("caches.match('./cloudflare-worker.js').then(Boolean)"))
+        self.assertTrue(self.js("caches.match('./universiteler.js').then(Boolean)"))
+        self.context.set_offline(True)
+        self.page.goto(self.url + '?test=offline')
+        self.assertEqual(self.js('state.logs[0].text'), 'Çevrimdışı')
+        self.js('openUniModal()')
+        self.page.wait_for_function("window.YOK_ALL_UNIS?.length > 1000")
+        self.assertIn('unrelated', self.js('caches.keys()'))
+
+    def test_update_waits_for_user_and_keeps_offline_resources(self):
+        self.start()
+        self.page.wait_for_function("!!navigator.serviceWorker.controller")
+        self.js("""async () => {
+          await caches.open('unrelated');
+          await navigator.serviceWorker.register('./sw.js?test=update');
+        }""")
+        self.page.wait_for_selector('#sw-update-toast')
+        with self.page.expect_navigation():
+            self.page.locator('#sw-update-toast').click()
+        self.assertIn('unrelated', self.js('caches.keys()'))
+        self.assertTrue(self.js("caches.match('./index.html').then(Boolean)"))
+        self.assertTrue(self.js("caches.match('./universiteler.js').then(Boolean)"))

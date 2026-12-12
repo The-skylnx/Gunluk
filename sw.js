@@ -1,7 +1,8 @@
-const CACHE_NAME = 'gunluk-cache-v24';
+const SCOPE = self.registration.scope;
+const CACHE_PREFIX = 'gunluk-cache-' + new URL(SCOPE).pathname + '-';
+const CACHE_NAME = CACHE_PREFIX + 'v25';
+const INDEX = new URL('./index.html', SCOPE).href;
 const PRECACHE_URLS = [
-  './',
-  './index.html',
   './manifest.json',
   './universiteler.js',
   './icons/logo-defter-192.png',
@@ -27,41 +28,47 @@ const PRECACHE_URLS = [
   './fonts/times.ttf'
 ];
 
+const STATIC_URLS = new Set(PRECACHE_URLS.map(path => new URL(path, SCOPE).href));
+
 self.addEventListener('install', event => {
-  self.skipWaiting();
-  event.waitUntil(
-    caches.open(CACHE_NAME).then(cache =>
-      Promise.allSettled(PRECACHE_URLS.map(u => cache.add(u)))
-    )
-  );
+  // Ana sayfa ve katalog gelmeden çalışan çevrimdışı sürümü değiştirme.
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const required = [INDEX, new URL('./universiteler.js', SCOPE).href];
+    await cache.addAll(required.map(url => new Request(url, { cache: 'reload' })));
+    await Promise.allSettled([...STATIC_URLS].filter(url => !required.includes(url))
+      .map(url => cache.add(new Request(url, { cache: 'reload' }))));
+  })());
 });
 
 self.addEventListener('activate', event => {
-  event.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(
-        keys
-          .filter(k => k.startsWith('gunluk-cache-') && k !== CACHE_NAME)
-          .map(k => caches.delete(k))
-      )
-    ).then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.map(async key => {
+      if (key === CACHE_NAME) return;
+      const legacy = /^gunluk-cache-v[0-9]+$/.test(key);
+      if (key.startsWith(CACHE_PREFIX) || (legacy && await (await caches.open(key)).match(INDEX))) {
+        await caches.delete(key);
+      }
+    }));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('message', event => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
+    event.waitUntil(self.skipWaiting());
   }
 });
 
 // Mobil & Masaüstü Bildirim Tıklama Yönetimi (Android Chrome & iOS PWA)
 self.addEventListener('notificationclick', event => {
   event.notification.close();
-  const targetUrl = (event.notification && event.notification.data && event.notification.data.url) || './';
+  const targetUrl = SCOPE;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clientList => {
       for (const client of clientList) {
-        if ('focus' in client) {
+        if (client.url.startsWith(SCOPE) && 'focus' in client) {
           return client.focus();
         }
       }
@@ -92,46 +99,35 @@ self.addEventListener('push', event => {
   );
 });
 
+// Yalnızca bu uygulamanın sabit dosyalarını sakla. Diğer istekleri tarayıcı yönetir.
 self.addEventListener('fetch', event => {
   const req = event.request;
-  if (req.method !== 'GET') return;
-
+  if (req.method !== 'GET' || req.headers.has('range')) return;
   const url = new URL(req.url);
-  // YÖK Atlas proxy (workers.dev) isteklerini asla önbelleğe alma
-  if (url.hostname.endsWith('workers.dev')) {
-    event.respondWith(fetch(req));
-    return;
-  }
+  const path = url.origin + url.pathname;
+  const page = req.mode === 'navigate' && (path === INDEX || path === SCOPE);
+  if (!page && !STATIC_URLS.has(req.url)) return;
 
-  if (url.origin !== self.location.origin) return;
-
-  // HTML sayfaları: ağ öncelikli, çevrimdışıysa önbellekten dön
-  if (req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/')) {
-    event.respondWith(
-      fetch(req)
-        .then(res => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then(c => c.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => caches.match(req).then(m => m || caches.match('./index.html')))
-    );
-    return;
-  }
-
-  // Statik varlıklar (universiteler.js, manifest.json, ikonlar): önbellek + arka plan güncelleme
-  event.respondWith(
-    caches.match(req).then(cached => {
-      const net = fetch(req).then(res => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then(c => c.put(req, copy));
-        }
-        return res;
-      }).catch(() => cached);
-      return cached || net;
-    })
-  );
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME).catch(() => null);
+    const key = page ? INDEX : req.url;
+    if (!page && cache) {
+      const cached = await cache.match(key);
+      if (cached) return cached;
+    }
+    let response;
+    try {
+      response = await fetch(req);
+    } catch (error) {
+      const fallback = page && cache && await cache.match(INDEX);
+      if (fallback) return fallback;
+      throw error;
+    }
+    if (cache && response.ok && !response.redirected && !url.search &&
+        !/no-store|private/i.test(response.headers.get('Cache-Control') || '') &&
+        (!page || response.headers.get('Content-Type')?.includes('text/html'))) {
+      event.waitUntil(cache.put(key, response.clone()).catch(() => {}));
+    }
+    return response;
+  })());
 });

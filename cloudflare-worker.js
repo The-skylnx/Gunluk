@@ -19,40 +19,66 @@ function jsonResponse(obj, status, corsHeaders) {
   });
 }
 
+const YOK_ORIGIN = 'https://yokatlas.yok.gov.tr';
+const MAX_BODY_BYTES = 128 * 1024;
+
+function resolveEndpoint(path) {
+  if (!path.startsWith('/api/') || /[\\#\s\u0000-\u001f]/.test(path)) return null;
+  const route = path.split('?')[0];
+  if (route.includes('..') || /%(?:2e|2f|5c|25)/i.test(route) || route.includes('://')) return null;
+  const target = new URL(path, YOK_ORIGIN);
+  return target.origin === YOK_ORIGIN && target.pathname.startsWith('/api/') ? target : null;
+}
+
+async function readBody(request) {
+  if (Number(request.headers.get('Content-Length')) > MAX_BODY_BYTES) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return '';
+  let size = 0;
+  const decoder = new TextDecoder();
+  let text = '';
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    text += decoder.decode(value, {stream: true});
+  }
+}
+
 export default {
   async fetch(request) {
     const reqOrigin = request.headers.get('Origin') || '';
     const allowedOrigin = getAllowedOrigin(reqOrigin);
     const corsHeaders = {
       'Vary': 'Origin',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type'
     };
-    if (allowedOrigin) {
-      corsHeaders['Access-Control-Allow-Origin'] = allowedOrigin;
-    }
-
-    if (request.method === 'OPTIONS') {
-      if (!allowedOrigin) {
-        return jsonResponse({ error: 'İzin verilmeyen kaynak (Origin).' }, 403, corsHeaders);
-      }
-      return new Response(null, { status: 204, headers: corsHeaders });
-    }
-
-    if (reqOrigin && !allowedOrigin) {
+    if (!allowedOrigin) {
       return jsonResponse({ error: 'İzin verilmeyen kaynak (Origin).' }, 403, corsHeaders);
     }
-
-    const url = new URL(request.url);
-    const rawPath = url.searchParams.get('path') || '';
-    if (!rawPath || !rawPath.startsWith('/api/') || rawPath.includes('..') || rawPath.includes('://') || /\s/.test(rawPath)) {
-      return jsonResponse({ error: 'Geçersiz path parametresi. Yalnızca /api/ ile başlayan yollara izin verilir.' }, 400, corsHeaders);
+    corsHeaders['Access-Control-Allow-Origin'] = allowedOrigin;
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+    if (!['GET', 'POST'].includes(request.method)) {
+      return jsonResponse({ error: 'Geçersiz yöntem.' }, 405, { ...corsHeaders, Allow: 'GET, POST, OPTIONS' });
     }
 
-    const targetUrl = `https://yokatlas.yok.gov.tr${rawPath}`;
+    const targetUrl = resolveEndpoint(new URL(request.url).searchParams.get('path') || '');
+    if (!targetUrl) {
+      return jsonResponse({ error: 'Geçersiz YÖK Atlas API yolu.' }, 400, corsHeaders);
+    }
     try {
       const init = {
         method: request.method,
+        redirect: 'manual',
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json, text/plain, */*',
@@ -63,31 +89,32 @@ export default {
       };
 
       if (request.method === 'POST') {
-        init.body = await request.text();
+        init.body = await readBody(request);
+        if (init.body === null) return jsonResponse({ error: 'İstek çok büyük.' }, 413, corsHeaders);
+        try { JSON.parse(init.body); } catch {
+          return jsonResponse({ error: 'Geçerli JSON bekleniyor.' }, 400, corsHeaders);
+        }
       }
 
       const resp = await fetch(targetUrl, init);
-      const body = await resp.text();
+
 
       if (!resp.ok) {
         return jsonResponse({
           error: 'Hedef sunucu hata döndürdü.',
           upstreamStatus: resp.status
-        }, resp.status >= 500 ? 502 : resp.status, corsHeaders);
+        }, resp.status >= 400 && resp.status < 500 ? resp.status : 502, corsHeaders);
       }
 
-      return new Response(body, {
+      return new Response(resp.body, {
         status: resp.status,
         headers: {
           ...corsHeaders,
-          'Content-Type': resp.headers.get('Content-Type') || 'application/json; charset=utf-8'
+          'Content-Type': 'application/json; charset=utf-8'
         }
       });
-    } catch (err) {
-      return jsonResponse({
-        error: 'Hedef sunucuya bağlanılamadı.',
-        detail: err && err.message ? err.message : 'Bilinmeyen ağ hatası'
-      }, 502, corsHeaders);
+    } catch {
+      return jsonResponse({ error: 'Hedef sunucuya bağlanılamadı.' }, 502, corsHeaders);
     }
   }
 };

@@ -599,3 +599,37 @@ class Exams(BrowserTest):
         self.assertEqual(self.js('state.xp'), points)
         self.assertEqual(subject.input_value(), 'done')
         self.assertIn('(1/', self.page.locator('#topics-progress-pill').text_content())
+
+
+class Sound(BrowserTest):
+    def test_backup_audio_stays_local_and_reuses_context(self):
+        self.start({MAIN: json.dumps(dict(LEGACY, customAlarmData='https://example.org/sound.mp3'))})
+        self.js("""() => {
+            window.sources = [];
+            window.contexts = 0;
+            window.Audio = class {
+                constructor(src) {sources.push(src)}
+                play() {return Promise.resolve()}
+                pause() {}
+            };
+            const NativeContext = window.AudioContext;
+            window.AudioContext = class extends NativeContext {
+                constructor() {super(); contexts++}
+            };
+            playAlarmSound('Deneme');
+            playBuiltInTone('soft');
+            playLevelUpSound();
+            stopAlarmSound();
+        }""")
+        self.assertEqual(self.js('sources'), [])
+        self.assertEqual(self.js('contexts'), 1)
+        self.page.locator('#alarm-file-input').set_input_files({
+            'name':'zil.wav', 'mimeType':'audio/wav', 'buffer':b'abc'})
+        self.page.wait_for_function("state.customAlarmName==='zil.wav'")
+        self.js("() => {playAlarmSound('Deneme'); stopAlarmSound()}")
+        self.assertEqual(self.js('sources'), ['data:audio/wav;base64,YWJj'])
+        self.js("() => {Storage.prototype.setItem = () => {throw Error('quota')}}")
+        self.page.locator('#alarm-file-input').set_input_files({
+            'name':'ikinci.wav', 'mimeType':'audio/wav', 'buffer':b'xyz'})
+        self.page.wait_for_selector('#storage-notice')
+        self.assertEqual(self.js('state.customAlarmName'), 'zil.wav')

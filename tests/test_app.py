@@ -105,10 +105,19 @@ class Storage(BrowserTest):
         self.assertEqual(self.js("state.logs.length"), 1)
         self.assertEqual(self.js("localStorage.getItem(STORAGE_KEY)"), before)
 
+    def test_newer_schema_is_never_downgraded_to_old_backup(self):
+        future = json.dumps(dict(LEGACY, schemaVersion=7, newFeature='Korunacak'))
+        self.start({MAIN: future, BACKUP: json.dumps({'state': LEGACY})})
+        self.assertFalse(self.js('saveState()'))
+        self.assertIn('güncelle', self.page.locator('#storage-notice').inner_text())
+        self.assertEqual(self.js('localStorage.getItem(STORAGE_KEY)'), future)
+
     def test_stale_tab_cannot_overwrite_newer_storage(self):
         self.start({MAIN: json.dumps(LEGACY)})
         self.js("localStorage.setItem(STORAGE_KEY, JSON.stringify({logs:[{text:'Yeni'}],habits:[]}))")
         self.assertFalse(self.js("saveState()"))
+        self.page.once('dialog', lambda dialog: dialog.accept())
+        self.restore(LEGACY)
         self.assertEqual(self.js("JSON.parse(localStorage.getItem(STORAGE_KEY)).logs[0].text"), 'Yeni')
 
     def test_backup_is_text_and_export_omits_retired_key(self):
@@ -185,6 +194,26 @@ class Sync(BrowserTest):
         }""")
         self.assertEqual(self.js("state.logs[0].text"), 'Yeni')
         self.assertEqual(self.js("JSON.parse(localStorage.getItem(BACKUP_KEY)).state.logs[0].text"), 'Yeni')
+
+    def test_quota_failure_preserves_pending_note_during_sync_and_logout(self):
+        self.start()
+        self.js("signIn('a')")
+        self.js("""() => {
+            window.originalSet = Storage.prototype.setItem;
+            Storage.prototype.setItem = () => {throw new DOMException('QuotaExceededError')};
+            state.logs.push({text:'Sığmadı'});
+            saveState();
+            callbacks.a({exists:true,metadata:{},data:()=>({updatedAt:100,logs:[],habits:[]})});
+        }""")
+        self.page.on('dialog', lambda d: d.accept())
+        self.js("document.getElementById('cloud-logout-btn').click()")
+        self.page.wait_for_function("!document.getElementById('cloud-logout-btn').disabled")
+        self.assertEqual(self.js('cloudUser.uid'), 'a')
+        self.assertEqual(self.js('state.logs[0].text'), 'Sığmadı')
+        self.assertEqual(self.js('writes'), [])
+        self.assertTrue(self.js("() => { Storage.prototype.setItem = originalSet; return saveState() }"))
+        self.assertTrue(self.js('syncToCloud()'))
+        self.assertEqual(self.js('remote.a.logs[0].text'), 'Sığmadı')
 
     def test_logout_flushes_or_keeps_local_data(self):
         self.start()

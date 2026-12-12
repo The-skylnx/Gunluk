@@ -288,3 +288,64 @@ class Progress(BrowserTest):
         self.js("""() => {state.habits[0].done=true; state.dailyXP[istanbulDateKey()]=10;
           state.notifDailyTime=istanbulTimeStr(); checkDueReminders()}""")
         self.assertEqual(self.js("sent.length"), 2)
+
+
+class Performance(BrowserTest):
+    def test_late_catalog_retries_and_persists_choice(self):
+        requests = []
+
+        def catalog(route):
+            requests.append(route.request.url)
+            if len(requests) == 1:
+                route.abort()
+            else:
+                route.continue_()
+
+        self.page.route('**/universiteler.js', catalog)
+        self.start()
+        self.assertEqual(requests, [])
+        self.js("openUniModal()")
+        self.page.wait_for_function("!_uniScriptPromise")
+        self.js("openUniModal()")
+        self.page.wait_for_function("window.YOK_ALL_UNIS && !_uniScriptPromise")
+        self.js("""() => {document.getElementById('uni-search').value='BOLU ABANT'; runUniSearch();
+            document.querySelector('#uni-list [data-set-target]').click()}""")
+        target = self.js("state.targetUniId")
+        self.assertTrue(target.startswith('yok_'))
+        self.page.reload()
+        self.page.wait_for_function("document.getElementById('uni-sidebar-gap').textContent.includes('BOLU')")
+        self.assertEqual(self.js('state.targetUniId'), target)
+        self.assertEqual(len(requests), 3)
+
+    def test_manual_targets_and_same_length_replacement(self):
+        self.start()
+        self.js("""() => {
+            state.targetUniIds = ['cukurova_uzaktan'];
+            document.querySelector('#u-name').value='Özel';
+            document.querySelector('#u-dept').value='Yazılım';
+            document.querySelector('#add-uni-form').dispatchEvent(new Event('submit',{cancelable:true}));
+            renderNow();
+        }""")
+        self.assertEqual(self.js("state.targetUniIds.length"), 2)
+        self.assertIn('Özel', self.page.locator('#uni-sidebar-gap').text_content())
+        self.js("""() => {state.customUnis=[{...state.customUnis[0],name:'Son'}]; renderNow()}""")
+        self.assertIn('Son', self.page.locator('#uni-sidebar-gap').text_content())
+
+    def test_long_log_search_pagination_and_delete(self):
+        self.start()
+        self.js("""() => {
+          state.logs = Array.from({length:1000}, (_,i) => ({
+            text:i===777?'İstanbul':'Not '+i, area:'Ders', dateKey:istanbulDateKey(), xp:1
+          }));
+          renderNow();
+          window.startCard = document.querySelector('#topics-body > div');
+        }""")
+        self.assertEqual(self.page.locator('.log-card').count(), 50)
+        self.js("document.querySelector('#show-more-logs').click()")
+        self.assertEqual(self.page.locator('.log-card').count(), 100)
+        self.js("""() => {const input=document.querySelector('#search-input'); input.value='istanbul';
+            input.dispatchEvent(new Event('input'))}""")
+        self.page.wait_for_function("document.querySelectorAll('.log-card').length === 1")
+        self.assertTrue(self.js("startCard.isConnected"))
+        self.js("document.querySelector('.log-card [data-del]').click()")
+        self.assertEqual(self.js("[state.logs.length,state.logs[777].text]"), [999, 'Not 778'])

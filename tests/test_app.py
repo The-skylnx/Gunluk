@@ -211,3 +211,80 @@ class Sync(BrowserTest):
         self.assertEqual(self.js("remote.a.topicStatus"), {})
         self.assertEqual(self.js("remote.a.logs"), [])
         self.assertNotIn('state', self.js("remote.a"))
+
+
+class Progress(BrowserTest):
+    def setUp(self):
+        super().setUp()
+        self.page.clock.install(time='2026-09-01T09:00:00Z')
+        self.start()
+        self.js("""() => {
+          state.soundEnabled = false;
+          state.habits = [{id:'a',title:'Ders',type:'timer',current:0,target:1,unit:'dk'},
+            {id:'b',title:'Spor',type:'check',current:0,target:1,unit:'kez'}];
+          state.yksProgram = [{id:'p',day:selectedYksDay,subject:'Ders',topic:'Konu'}];
+          renderNow();
+        }""")
+
+    def test_pause_resume_and_delete(self):
+        self.js("startHabitTimer(state.habits[0], 1)")
+        self.page.clock.fast_forward(20000)
+        self.js("startHabitTimer(state.habits[0], 1)")
+        self.assertTrue(self.js("activeTimer.paused"))
+        self.page.clock.fast_forward(60000)
+        self.assertEqual(self.js("activeTimer.remainingSec"), 40)
+        self.js("startHabitTimer(state.habits[0], 1)")
+        self.page.clock.fast_forward(41000)
+        self.assertTrue(self.js("state.habits[0].done"))
+        earned = self.js("state.xp")
+        self.js("""() => {state.habits[0].done = false; startHabitTimer(state.habits[0],1);
+            openHabitDetailModal(state.habits[0]); document.getElementById('hm-del-btn').click();}""")
+        self.page.clock.fast_forward(70000)
+        self.assertIsNone(self.js('activeTimer'))
+        self.assertEqual(self.js('state.xp'), earned)
+
+    def test_toggle_rewards_once_and_updates_reflection(self):
+        self.js("""() => {
+          const click = selector => { document.querySelector(selector).click(); renderNow() };
+          click('[data-yks-toggle]');
+          click('.habit-row:last-child [data-act]');
+          window.earned = state.xp;
+          click('[data-yks-toggle]');
+          click('[data-yks-toggle]');
+          click('#done-habits-list [data-act]');
+          click('#active-habits-list .habit-row:last-child [data-act]');
+        }""")
+        self.assertTrue(self.js("state.xp === earned && state.weeklyHabitCompletions === 1"))
+        for text in ['önce', 'sonra']:
+            self.js("""text => {document.querySelector('#refl-good').value = text;
+              document.querySelector('#reflection-form').dispatchEvent(new Event('submit',{cancelable:true}))}""", text)
+        self.assertEqual(self.js("state.reflections.map(r=>r.good)"), ['sonra'])
+
+    def test_days_without_activity_consume_one_freeze(self):
+        self.js("() => {markHabitCompleted(state.habits[1]); addXP(25);}")
+        self.page.clock.fast_forward(86400000)
+        self.js("refreshDay()")
+        self.assertFalse(self.js("state.habits[1].done"))
+        self.page.clock.fast_forward(86400000)
+        self.js("refreshDay()")
+        self.assertEqual(self.js("[state.streak, state.freezesLeft, state.habits[1].streak]"), [1, 0, 0])
+        self.page.clock.fast_forward(86400000)
+        self.js("refreshDay()")
+        self.assertEqual(self.js("state.streak"), 0)
+
+    def test_snooze_preserves_schedule_and_daily_xp(self):
+        self.js("""() => {
+          window.sent = [];
+          sendAppNotification = title => sent.push(title);
+          state.habits = [state.habits[1]];
+          state.habits[0].reminder = istanbulTimeStr();
+          checkDueReminders();
+          document.querySelector('#reminder-snooze-btn').click();
+        }""")
+        self.page.clock.fast_forward(300000)
+        self.js("checkDueReminders()")
+        self.assertEqual(self.js("state.habits[0].reminder"), "12:00")
+        self.assertEqual(self.js("sent.length"), 2)
+        self.js("""() => {state.habits[0].done=true; state.dailyXP[istanbulDateKey()]=10;
+          state.notifDailyTime=istanbulTimeStr(); checkDueReminders()}""")
+        self.assertEqual(self.js("sent.length"), 2)

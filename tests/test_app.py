@@ -506,3 +506,67 @@ class Habits(BrowserTest):
         self.page.wait_for_selector('.log-card')
         self.page.reload()
         self.assertEqual(self.js("[state.habits[0].icon,state.logs[0].mood]"), ['📚','Orta'])
+
+
+class Exams(BrowserTest):
+    def open_menu(self):
+        self.page.locator('[data-mbn=menu]').click()
+
+    def test_empty_chart_adds_exam_and_negative_points_stay_visible(self):
+        self.start()
+        self.open_menu()
+        self.page.locator('#toggle-tyt-chart-btn').click()
+        self.page.locator('.empty-tyt-cta').click()
+        self.assertTrue(self.page.locator('#tyt-form').is_visible())
+        self.page.locator('#tyt-tr-input').fill('-10')
+        self.page.locator('#tyt-mat-input').fill('-8.25')
+        self.page.locator('#tyt-form button[type=submit]').click()
+        self.page.wait_for_selector('#tyt-history-details')
+        self.page.reload()
+        self.assertEqual(self.js('state.tytExams[0].total'), -18.25)
+        self.open_menu()
+        self.page.locator('#toggle-tyt-chart-btn').click()
+        for mode in ['total', 'subjects']:
+            self.page.locator('#tyt-chart-mode-' + mode).click()
+            self.assertTrue(self.js("""() => [...document.querySelectorAll('#tyt-chart-svg-box circle')]
+                .every(c => c.cy.baseVal.value >= 16 && c.cy.baseVal.value <= 124)"""))
+        self.page.locator('#close-tyt-chart-btn').click()
+        self.page.locator('#tyt-history-details summary').click()
+        self.page.locator('[data-del-exam]').click()
+        self.page.wait_for_selector('#tyt-history-details', state='hidden')
+        self.assertEqual(self.page.locator('#tyt-history-list').text_content(), '')
+
+    def test_ayt_legacy_fields_and_ydt_score_limits(self):
+        exam = {'field':'Eski', 'total':32, 'p1':30, 'p2':2, 'publisher':'Eski yayın'}
+        self.start({MAIN: json.dumps(dict(LEGACY, aytExams=[exam]))})
+        self.open_menu()
+        self.page.locator('#exam-mode-ayt').click()
+        self.page.locator('#toggle-tyt-btn').click()
+        first = self.page.locator('#ayt-p1-input')
+        first.fill('41')
+        self.assertFalse(first.evaluate('el => el.validity.valid'))
+        self.page.locator('#ayt-p2-input').fill('50')
+        self.page.locator('#ayt-field-select').select_option('DIL')
+        self.assertFalse(self.page.locator('#ayt-p2-input').is_visible())
+        first.fill('-20')
+        self.assertTrue(first.evaluate('el => el.validity.valid'))
+        first.fill('78.75')
+        self.page.locator('#ayt-form button[type=submit]').click()
+        self.page.wait_for_function('state.aytExams.length===2')
+        self.page.reload()
+        self.assertEqual(self.js("state.aytExams.map(x=>[x.field,x.total])"), [['DIL',78.75], ['Eski',32]])
+        self.assertIn('YDT', self.page.locator('#ayt-breakdown').text_content())
+
+    def test_topic_progress_persists_and_reward_is_unique(self):
+        self.start()
+        self.page.locator('[data-mbn=konular]').click()
+        subject = self.page.locator('#topics-body select').first
+        subject.select_option('done')
+        self.page.wait_for_function('state.xp>0')
+        points = self.js('state.xp')
+        subject.select_option('review')
+        subject.select_option('done')
+        self.page.reload()
+        self.assertEqual(self.js('state.xp'), points)
+        self.assertEqual(subject.input_value(), 'done')
+        self.assertIn('(1/', self.page.locator('#topics-progress-pill').text_content())

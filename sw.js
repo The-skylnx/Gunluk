@@ -1,6 +1,6 @@
 const SCOPE = self.registration.scope;
 const CACHE_PREFIX = 'gunluk-cache-' + new URL(SCOPE).pathname + '-';
-const CACHE_NAME = CACHE_PREFIX + 'v25';
+const CACHE_NAME = CACHE_PREFIX + 'v26';
 const INDEX = new URL('./index.html', SCOPE).href;
 const PRECACHE_URLS = [
   './manifest.json',

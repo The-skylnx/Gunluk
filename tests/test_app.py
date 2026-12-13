@@ -633,3 +633,138 @@ class Sound(BrowserTest):
             'name':'ikinci.wav', 'mimeType':'audio/wav', 'buffer':b'xyz'})
         self.page.wait_for_selector('#storage-notice')
         self.assertEqual(self.js('state.customAlarmName'), 'zil.wav')
+
+
+class PhoneViewport(BrowserTest):
+    def test_tall_phone_uses_readable_width_without_changing_tablet_or_pinch_zoom(self):
+        self.page.add_init_script("""{
+            Object.defineProperty(navigator,'standalone',{value:true});
+            window.viewportRemoved = false;
+            new MutationObserver(changes => {
+                for (const change of changes) for (const node of change.removedNodes)
+                    if (node.matches?.('meta[name=viewport]')) window.viewportRemoved = true;
+            }).observe(document, {subtree:true,childList:true});
+        }""")
+        self.page.set_viewport_size({'width':900, 'height':1820})
+        self.start({MAIN:json.dumps(dict(LEGACY,theme='dark'))})
+        self.assertFalse(self.js('viewportRemoved'))
+        meta = self.page.locator('meta[name=viewport]')
+        self.assertEqual(meta.count(), 1)
+        self.assertNotRegex(meta.get_attribute('content'), 'maximum-scale|user-scalable')
+        for width, height in [(900,1820), (980,1900), (576,1164), (360,728), (768,1024), (900,1200), (1024,768)]:
+            self.page.set_viewport_size({'width':width,'height':height})
+            phone = height >= width * 1.72
+            with self.subTest(width=width,height=height):
+                self.page.wait_for_function('w => innerWidth===w',arg=width)
+                self.js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                self.assertEqual(self.js('document.documentElement.hasAttribute("data-phone-layout")'), phone)
+                self.assertEqual(self.js('document.documentElement.scrollWidth'), width)
+                self.assertAlmostEqual(self.js('document.body.clientWidth'), min(410,width) if phone else width, delta=1)
+                if width >= 1024:
+                    continue
+                for tab in ['bugun', 'program', 'konular', 'analiz', 'menu']:
+                    nav = self.page.locator(f'[data-mbn={tab}]')
+                    nav.click()
+                    self.page.wait_for_selector(f'[data-mbn={tab}][aria-current=page]')
+                    self.assertTrue(self.js("""() => {
+                        const r = document.querySelector('#mobile-bottom-nav').getBoundingClientRect();
+                        return Math.abs(r.bottom-innerHeight)<2 && Math.abs(r.width-innerWidth)<2 &&
+                            document.querySelector('.app-shell').scrollWidth <= document.body.clientWidth + 1;
+                    }"""))
+                self.page.locator('[data-mbn=bugun]').click()
+                if phone:
+                    self.assertGreater(self.page.locator('#toggle-add-habit').bounding_box()['height']/width, .10)
+                    self.assertFalse(self.page.locator('#top-streak-badge').is_visible())
+                    self.assertTrue(self.js("""() => {
+                        const e = document.querySelector('#topbar-streak-badge');
+                        return e.getBoundingClientRect().width>0;
+                    }"""))
+        self.assertEqual(self.js('state.logs[0].text'), 'İlk not')
+
+    def test_keyboard_resize_keeps_scale_and_dialog_in_view(self):
+        self.page.set_viewport_size({'width':900, 'height':1820})
+        self.start()
+        self.page.locator('[data-mbn=menu]').click()
+        self.page.locator('#open-auth-modal-btn').click()
+        self.page.set_viewport_size({'width':900,'height':800})
+        self.page.wait_for_function('innerHeight===800')
+        self.assertLessEqual(self.js('document.body.clientWidth'),411)
+        self.assertTrue(self.page.locator('#auth-modal > .stat-card').evaluate("""card =>
+            card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().top >= 0 &&
+            card.getBoundingClientRect().bottom <= innerHeight"""))
+        self.page.keyboard.press('Escape')
+        self.page.set_viewport_size({'width':820,'height':400})
+        self.page.wait_for_function('document.body.clientWidth===820')
+
+
+class Readability(BrowserTest):
+    def test_device_text_size_and_accessible_button_states(self):
+        self.start({MAIN:json.dumps(dict(LEGACY, theme='dark'))})
+        self.page.locator('[data-mbn=menu]').click()
+        self.page.locator('#large-text-toggle').click()
+        self.assertEqual(self.page.locator('#large-text-toggle').get_attribute('aria-pressed'), 'true')
+        self.page.reload()
+        self.page.locator('[data-mbn=bugun]').click()
+        self.assertEqual(self.page.locator('#log-text').evaluate('e => getComputedStyle(e).fontSize'), '18px')
+        self.assertEqual(self.page.locator('.log-card > div').first.evaluate('e => getComputedStyle(e).fontSize'), '18px')
+        self.assertEqual(self.js('JSON.parse(localStorage.getItem(STORAGE_KEY)).logs[0].text'), 'İlk not')
+        self.page.locator('#log-form summary').click()
+        self.page.locator('[data-mood="Orta"]').click()
+        self.assertEqual(self.page.locator('#log-form [aria-pressed=true]').get_attribute('data-mood'),'Orta')
+        self.page.locator('[data-mbn=program]').click()
+        day = self.page.get_by_role('button', name='Pazartesi', exact=True)
+        day.press('Enter')
+        self.assertEqual(day.get_attribute('aria-pressed'),'true')
+        self.assertTrue(day.evaluate('e=>e===document.activeElement'))
+        self.assertEqual(day.evaluate('e=>getComputedStyle(e).color'), 'rgb(15, 23, 42)')
+        self.page.locator('[data-mbn=menu]').click()
+        self.page.locator('#large-text-toggle').click()
+        self.assertEqual(self.js('localStorage.getItem("gunluk_large_text")'),'0')
+
+
+class DailyFlow(BrowserTest):
+    def test_general_mode_program_and_switch_preserve_records(self):
+        self.start()
+        self.page.locator('[data-start-mode=genel]').click()
+        self.page.wait_for_selector('#onboarding-card', state='hidden')
+        self.assertNotIn('YKS', self.page.locator('#today-plain-summary').inner_text())
+        self.page.locator('[data-mbn=program]').click()
+        self.assertEqual(self.page.locator('#focus-subject-select').input_value(), 'Genel')
+        self.page.locator('#toggle-yks-form').click()
+        self.assertEqual(self.page.locator('#yks-subject').input_value(),'Genel Çalışma')
+        self.page.get_by_role('button',name='Perşembe',exact=True).click()
+        self.assertEqual(self.page.locator('#yks-day-select').input_value(),'3')
+        self.page.locator('#yks-day-select').select_option('2')
+        self.page.locator('#yks-topic').fill('20 dakika yürüyüş')
+        self.page.locator('#yks-add-form button[type=submit]').click()
+        self.page.wait_for_selector('#yks-program-list [data-yks-toggle]')
+        self.assertIn('20 dakika yürüyüş', self.page.locator('#yks-program-list').inner_text())
+        self.page.locator('[data-mbn=menu]').click()
+        self.page.locator('#app-mode-toggle-btn').click()
+        self.page.reload()
+        self.assertEqual(self.js('[state.appMode,state.yksProgram[0].day,state.yksProgram[0].topic]'),
+                         ['yks',2,'20 dakika yürüyüş'])
+        self.page.locator('[data-mbn=bugun]').click()
+        self.assertIn('YKS',self.page.locator('#today-plain-summary').inner_text())
+
+    def test_compact_summary_preserves_features_and_typed_text(self):
+        self.page.set_viewport_size({'width':900,'height':1820})
+        self.start({MAIN:json.dumps(dict(LEGACY, theme='dark'))})
+        self.assertEqual(self.js('state.appMode'),'yks')
+        self.assertFalse(self.page.locator('#onboarding-card').is_visible())
+        self.assertTrue(self.js("""document.querySelector('#log-text').getBoundingClientRect().bottom <
+            document.querySelector('#mobile-bottom-nav').getBoundingClientRect().top"""))
+        self.page.locator('#log-text').fill('Taslak')
+        self.page.locator('#progress-toggle').click()
+        self.assertTrue(self.page.locator('.quote-strip').is_visible())
+        self.assertTrue(self.page.locator('#gamify-quest-desc').is_visible())
+        self.page.locator('#toggle-add-habit').click()
+        self.assertTrue(self.js("document.activeElement.id === 'habit-title'"))
+        self.page.locator('#cancel-habit-btn').click()
+        self.assertEqual(self.page.locator('#toggle-add-habit').get_attribute('aria-expanded'), 'false')
+        self.assertEqual(self.page.locator('#log-text').input_value(), 'Taslak')
+        self.page.reload()
+        self.assertEqual(self.page.locator('#progress-toggle').get_attribute('aria-expanded'), 'true')
+        self.page.locator('#progress-toggle').click()
+        self.assertFalse(self.page.locator('#gamify-quest-desc').is_visible())
+        self.assertEqual(self.js("state.logs[0].text"),'İlk not')
